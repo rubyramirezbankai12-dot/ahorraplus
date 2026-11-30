@@ -1,0 +1,92 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function userDoc() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)); }
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+        && userDoc().data.rol == 'admin';
+    }
+    function isBusiness() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+        && userDoc().data.rol == 'establecimiento';
+    }
+
+    // Usuarios: nadie puede auto-asignarse el rol admin
+    match /usuarios/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.rol in ['consumidor', 'establecimiento']
+        && request.resource.data.activo == true;
+      allow update: if isAdmin() || (signedIn() && request.auth.uid == uid
+        && request.resource.data.rol == resource.data.rol
+        && request.resource.data.activo == resource.data.activo);
+      allow delete: if isAdmin();
+    }
+
+    match /establecimientos/{id} {
+      allow read: if true;
+      allow create: if isBusiness() && request.auth.uid == id
+        && request.resource.data.propietarioId == id
+        && request.resource.data.estado == 'activo';
+      allow update: if isAdmin() || (signedIn() && request.auth.uid == id
+        && request.resource.data.estado == resource.data.estado
+        && request.resource.data.propietarioId == id);
+      allow delete: if isAdmin();
+    }
+
+    match /promociones/{id} {
+      allow read: if resource.data.estado == 'activa'
+        || isAdmin()
+        || (signedIn() && resource.data.establecimientoId == request.auth.uid);
+      allow create: if isBusiness()
+        && request.resource.data.establecimientoId == request.auth.uid
+        && request.resource.data.estado == 'pendiente'
+        && request.resource.data.destacada == false;
+      allow update: if isAdmin() || (signedIn()
+        && resource.data.establecimientoId == request.auth.uid
+        && request.resource.data.establecimientoId == request.auth.uid
+        && ((request.resource.data.estado == 'pendiente' && request.resource.data.destacada == false)
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['establecimientoNombre', 'categoria'])));
+      allow delete: if isAdmin() || (signedIn() && resource.data.establecimientoId == request.auth.uid);
+    }
+
+    match /canjes/{id} {
+      allow read: if isAdmin() || (signedIn()
+        && (resource.data.usuarioId == request.auth.uid || resource.data.establecimientoId == request.auth.uid));
+      allow create: if signedIn()
+        && request.resource.data.estado == 'generado'
+        && request.resource.data.codigo is string
+        && get(/databases/$(database)/documents/promociones/$(request.resource.data.promocionId)).data.establecimientoId
+           == request.resource.data.establecimientoId
+        && (request.resource.data.usuarioId == request.auth.uid
+            || (request.resource.data.usuarioId == null && request.resource.data.establecimientoId == request.auth.uid));
+      allow update: if isAdmin() || (signedIn()
+        && resource.data.establecimientoId == request.auth.uid
+        && resource.data.estado == 'generado'
+        && request.resource.data.estado == 'utilizado'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado', 'fechaUso']));
+      allow delete: if isAdmin();
+    }
+
+    match /visualizaciones/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.establecimientoId == request.auth.uid);
+      allow create: if request.resource.data.keys().hasOnly(['promocionId', 'establecimientoId', 'usuarioId', 'fecha'])
+        && request.resource.data.fecha == request.time;
+    }
+
+    match /suscripciones/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.establecimientoId == request.auth.uid);
+      allow create: if isBusiness() && request.resource.data.establecimientoId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    match /planes/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
